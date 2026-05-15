@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/insomniacslk/dhcp/dhcpv4"
+	"github.com/insomniacslk/dhcp/dhcpv6"
 	"github.com/insomniacslk/dhcp/iana"
 	"github.com/tinkerbell/tinkerbell/api/v1alpha1/tinkerbell"
 	"github.com/tinkerbell/tinkerbell/pkg/constant"
@@ -45,6 +46,14 @@ type Handler struct {
 
 	// SyslogAddr is the address to send syslog messages to. DHCP Option 7.
 	SyslogAddr netip.Addr
+
+	// ServerDUID is the Server Identifier (DHCPv6 Option 2) included
+	// in every v6 response. When nil, HandleV6's setDefaultsV6 fills
+	// in a synthetic placeholder so unit tests don't have to. Production
+	// deployments should set this to a stable DUID-LL derived from the
+	// listening interface so clients can correlate state across
+	// transactions.
+	ServerDUID dhcpv6.DUID
 }
 
 // Netboot holds the netboot configuration details used in running a DHCP server.
@@ -57,6 +66,12 @@ type Netboot struct {
 
 	// IPXEScriptURL is the URL to the IPXE script to use.
 	IPXEScriptURL func(*dhcpv4.DHCPv4) *url.URL
+
+	// IPXEScriptURLV6 is the v6 counterpart of IPXEScriptURL. Kept
+	// as a separate field rather than a generic shape so v4 callers
+	// don't have to reason about v6 packet types, and so the v6
+	// handler can pull the script URL without referencing v4.
+	IPXEScriptURLV6 func(*dhcpv6.Message) *url.URL
 
 	// Enabled is whether to enable sending netboot DHCP options.
 	Enabled bool

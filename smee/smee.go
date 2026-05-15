@@ -18,11 +18,13 @@ import (
 	"github.com/go-logr/logr"
 	"github.com/insomniacslk/dhcp/dhcpv4"
 	"github.com/insomniacslk/dhcp/dhcpv4/server4"
+	"github.com/insomniacslk/dhcp/dhcpv6"
 	"github.com/insomniacslk/dhcp/iana"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/tinkerbell/tinkerbell/api/v1alpha1/tinkerbell"
 	"github.com/tinkerbell/tinkerbell/pkg/constant"
 	"github.com/tinkerbell/tinkerbell/pkg/data"
+	"github.com/tinkerbell/tinkerbell/smee/internal/dhcp"
 	"github.com/tinkerbell/tinkerbell/smee/internal/dhcp/handler/proxy"
 	"github.com/tinkerbell/tinkerbell/smee/internal/dhcp/handler/reservation"
 	"github.com/tinkerbell/tinkerbell/smee/internal/dhcp/server"
@@ -93,6 +95,10 @@ type Config struct {
 	Backend BackendReader
 	// DHCP is the configuration for the DHCP service.
 	DHCP DHCP
+	// DHCPv6 is the configuration for the experimental DHCPv6 service.
+	// Disabled by default; opt in only when the reservation handler is
+	// active (proxy / auto-proxy v6 are not yet implemented).
+	DHCPv6 DHCPv6
 	// IPXE is the configuration for the iPXE service.
 	IPXE IPXE
 	// ISO is the configuration for the ISO service.
@@ -182,6 +188,26 @@ type DHCP struct {
 	IPXEHTTPBinaryURL *url.URL
 	// IPXEHTTPScript is the URL to the iPXE script to use.
 	IPXEHTTPScript IPXEHTTPScript
+}
+
+// DHCPv6 carries the v6-side knobs for the experimental DHCPv6
+// listener. Kept separate from DHCP because the v6 path doesn't share
+// the v4 siaddr / IPForPacket / TFTP concepts — DHCPv6 has no siaddr,
+// and (for our reservation handler) the boot URL goes into Option 59
+// directly. Everything that IS shared (the HTTP iPXE binary URL, the
+// HTTP iPXE script URL, the backend) is reused from DHCP rather than
+// duplicated here.
+type DHCPv6 struct {
+	// Enabled toggles the v6 listener. Defaults to false — operators
+	// opt in only after confirming the reservation handler is the
+	// active v4 mode and the listening interface supports v6
+	// multicast joins.
+	Enabled bool
+	// BindAddr is the listen address. nil → [::]:547.
+	BindAddr *net.UDPAddr
+	// BindInterface is the interface name the listener joins multicast
+	// groups on (required when binding the wildcard on port 547).
+	BindInterface string
 }
 
 type IPXEHTTPBinary struct {
@@ -424,11 +450,13 @@ func (c *Config) Start(ctx context.Context, log logr.Logger) error {
 	}
 
 	// dhcp serving
+	var dhcpHandlerInst server.Handler
 	if c.DHCP.Enabled {
 		dh, err := c.dhcpHandler(log)
 		if err != nil {
 			return fmt.Errorf("failed to create dhcp listener: %w", err)
 		}
+		dhcpHandlerInst = dh
 		dhcpAddrPort := netip.AddrPortFrom(c.DHCP.BindAddr, c.DHCP.BindPort)
 		if !dhcpAddrPort.IsValid() {
 			return fmt.Errorf("invalid DHCP bind address: IP: %v, Port: %v", dhcpAddrPort.Addr(), dhcpAddrPort.Port())
@@ -444,6 +472,35 @@ func (c *Config) Start(ctx context.Context, log logr.Logger) error {
 
 			return ds.Serve(ctx)
 		})
+	}
+
+	// dhcpv6 serving — experimental. Only wires up when the v4 dhcp
+	// handler instance also implements server.HandlerV6 (currently
+	// just reservation mode). Proxy/auto-proxy v6 is a separate
+	// workstream — RFC 5970 proxy DHCPv6 has subtle giaddr/relay
+	// semantics that warrant their own pass.
+	if c.DHCPv6.Enabled {
+		v6h, ok := dhcpHandlerInst.(server.HandlerV6)
+		switch {
+		case dhcpHandlerInst == nil:
+			log.Info("dhcpv6 enabled but v4 dhcp handler not initialized; v6 listener will not start")
+		case !ok:
+			log.Info("dhcpv6 enabled but the configured v4 handler does not implement HandlerV6 (only reservation mode is supported for v6 today); v6 listener will not start", "mode", c.DHCP.Mode)
+		default:
+			bindAddr := c.DHCPv6.BindAddr
+			if bindAddr == nil {
+				bindAddr = &net.UDPAddr{IP: net.IPv6unspecified, Port: 547}
+			}
+			log.Info("starting dhcpv6 server", "bindAddr", bindAddr, "iface", c.DHCPv6.BindInterface)
+			g.Go(func() error {
+				sv6, err := server.NewServerV6(c.DHCPv6.BindInterface, bindAddr, v6h)
+				if err != nil {
+					return fmt.Errorf("failed to create dhcpv6 listener: %w", err)
+				}
+				sv6.Logger = log
+				return sv6.Serve(ctx)
+			})
+		}
 	}
 
 	if err := g.Wait(); err != nil && !errors.Is(err, context.Canceled) {
@@ -483,6 +540,25 @@ func (c *Config) dhcpHandler(log logr.Logger) (server.Handler, error) {
 			return &u
 		}
 	}
+	// v6 counterpart of ipxeScript. Same script URL, same optional
+	// MAC injection — only the source of the MAC differs (DUID-LL/LLT
+	// rather than the v4 ClientHWAddr field). Reuses dhcp.MacFromDUID
+	// so the extraction logic stays in one place.
+	ipxeScriptV6 := func(*dhcpv6.Message) *url.URL {
+		return httpScriptURL
+	}
+	if c.DHCP.IPXEHTTPScript.InjectMacAddress {
+		ipxeScriptV6 = func(m *dhcpv6.Message) *url.URL {
+			u := *httpScriptURL
+			mac := dhcp.MacFromDUID(m)
+			if mac == nil {
+				return &u
+			}
+			p := path.Base(u.Path)
+			u.Path = path.Join(path.Dir(u.Path), mac.String(), p)
+			return &u
+		}
+	}
 
 	switch c.DHCP.Mode {
 	case DHCPModeReservation:
@@ -494,6 +570,7 @@ func (c *Config) dhcpHandler(log logr.Logger) (server.Handler, error) {
 				IPXEBinServerTFTP:   tftpIP,
 				IPXEBinServerHTTP:   &httpBinaryURL,
 				IPXEScriptURL:       ipxeScript,
+				IPXEScriptURLV6:     ipxeScriptV6,
 				Enabled:             c.DHCP.EnableNetbootOptions,
 				InjectMacAddrFormat: c.IPXE.IPXEBinary.InjectMacAddrFormat,
 				IPXEArchMapping:     c.IPXE.IPXEBinary.IPXEArchMapping,
