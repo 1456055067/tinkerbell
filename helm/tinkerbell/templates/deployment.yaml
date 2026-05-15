@@ -42,9 +42,11 @@ spec:
         - name: tinkerbell
           image: {{ .Values.deployment.image }}:{{ coalesce .Values.deployment.imageTag .Chart.AppVersion }}
           imagePullPolicy: {{ .Values.deployment.imagePullPolicy }}
-          {{- range .Values.deployment.additionalArgs }}
+          {{- if .Values.deployment.additionalArgs }}
           args:
+            {{- range .Values.deployment.additionalArgs }}
             - {{ . }}
+            {{- end }}
           {{- end }}
           env:
           # FOR USE WITH hostNetwork: true (AUTO-CONFIGURATION)
