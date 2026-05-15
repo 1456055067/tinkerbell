@@ -197,14 +197,23 @@ type DHCP struct {
 // directly. Everything that IS shared (the HTTP iPXE binary URL, the
 // HTTP iPXE script URL, the backend) is reused from DHCP rather than
 // duplicated here.
+//
+// Mirrors the v4 DHCP shape (netip.Addr + uint16) so the existing
+// ntip.Addr flag-value adapter works without a custom shim.
 type DHCPv6 struct {
 	// Enabled toggles the v6 listener. Defaults to false — operators
 	// opt in only after confirming the reservation handler is the
 	// active v4 mode and the listening interface supports v6
 	// multicast joins.
 	Enabled bool
-	// BindAddr is the listen address. nil → [::]:547.
-	BindAddr *net.UDPAddr
+	// BindAddr is the IPv6 listen address. Zero value → unspecified
+	// ([::]); start() resolves to [::]:BindPort.
+	BindAddr netip.Addr
+	// BindPort is the listen port. Zero → 547 (the standard DHCPv6
+	// server port). Joining the canonical multicast groups
+	// (ff02::1:2, ff05::1:3) is gated on BindPort == 547 — anything
+	// else is treated as a test/dev binding.
+	BindPort uint16
 	// BindInterface is the interface name the listener joins multicast
 	// groups on (required when binding the wildcard on port 547).
 	BindInterface string
@@ -487,10 +496,18 @@ func (c *Config) Start(ctx context.Context, log logr.Logger) error {
 		case !ok:
 			log.Info("dhcpv6 enabled but the configured v4 handler does not implement HandlerV6 (only reservation mode is supported for v6 today); v6 listener will not start", "mode", c.DHCP.Mode)
 		default:
-			bindAddr := c.DHCPv6.BindAddr
-			if bindAddr == nil {
-				bindAddr = &net.UDPAddr{IP: net.IPv6unspecified, Port: 547}
+			// Zero values fall back to [::]:547 — the DHCPv6 server
+			// well-known address/port. Coercing here rather than at
+			// the flag layer keeps the bare struct usable for tests.
+			ip := c.DHCPv6.BindAddr
+			if !ip.IsValid() {
+				ip = netip.IPv6Unspecified()
 			}
+			port := c.DHCPv6.BindPort
+			if port == 0 {
+				port = 547
+			}
+			bindAddr := net.UDPAddrFromAddrPort(netip.AddrPortFrom(ip, port))
 			log.Info("starting dhcpv6 server", "bindAddr", bindAddr, "iface", c.DHCPv6.BindInterface)
 			g.Go(func() error {
 				sv6, err := server.NewServerV6(c.DHCPv6.BindInterface, bindAddr, v6h)

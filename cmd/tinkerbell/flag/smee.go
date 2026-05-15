@@ -48,6 +48,15 @@ func RegisterSmeeFlags(fs *Set, sc *SmeeConfig) {
 	fs.Register(DHCPModeFlag, &sc.Config.DHCP.Mode)
 	fs.Register(DHCPBindAddr, &ntip.Addr{Addr: &sc.Config.DHCP.BindAddr})
 	fs.Register(DHCPBindInterface, ffval.NewValueDefault(&sc.Config.DHCP.BindInterface, sc.Config.DHCP.BindInterface))
+
+	// DHCPv6 flags (experimental — only effective when DHCPModeFlag is
+	// "reservation"). Grouped together immediately after the v4 bind
+	// flags so they read top-to-bottom in --help.
+	fs.Register(DHCPv6Enabled, ffval.NewValueDefault(&sc.Config.DHCPv6.Enabled, sc.Config.DHCPv6.Enabled))
+	fs.Register(DHCPv6BindAddr, &ntip.Addr{Addr: &sc.Config.DHCPv6.BindAddr})
+	fs.Register(DHCPv6BindPort, ffval.NewValueDefault(&sc.Config.DHCPv6.BindPort, sc.Config.DHCPv6.BindPort))
+	fs.Register(DHCPv6BindInterface, ffval.NewValueDefault(&sc.Config.DHCPv6.BindInterface, sc.Config.DHCPv6.BindInterface))
+
 	fs.Register(DHCPIPForPacket, &ntip.Addr{Addr: &sc.Config.DHCP.IPForPacket})
 	fs.Register(DHCPSyslogIP, &ntip.Addr{Addr: &sc.Config.DHCP.SyslogIP})
 	fs.Register(DHCPTftpIP, &ntip.Addr{Addr: &sc.Config.DHCP.TFTPIP})
@@ -252,6 +261,31 @@ var DHCPBindAddr = Config{
 var DHCPBindInterface = Config{
 	Name:  "dhcp-bind-interface",
 	Usage: "[dhcp] DHCP server bind interface",
+}
+
+// DHCPv6 flags (experimental). Only effective when the v4 handler is
+// reservation mode — proxy / auto-proxy v6 are not yet implemented.
+// Defaults are off so existing v4-only deployments don't pick up a
+// v6 listener on upgrade.
+
+var DHCPv6Enabled = Config{
+	Name:  "dhcp-v6-enabled",
+	Usage: "[dhcpv6] enable DHCPv6 server (experimental; reservation mode only)",
+}
+
+var DHCPv6BindAddr = Config{
+	Name:  "dhcp-v6-bind-addr",
+	Usage: "[dhcpv6] DHCPv6 server bind address (defaults to ::)",
+}
+
+var DHCPv6BindPort = Config{
+	Name:  "dhcp-v6-bind-port",
+	Usage: "[dhcpv6] DHCPv6 server bind port (defaults to 547)",
+}
+
+var DHCPv6BindInterface = Config{
+	Name:  "dhcp-v6-bind-interface",
+	Usage: "[dhcpv6] DHCPv6 server bind interface (required when binding the wildcard on port 547 to join multicast groups)",
 }
 
 var DHCPIPForPacket = Config{
